@@ -17,8 +17,8 @@
     "updated_at": "2026-12-17 22:28:23",
     "duplicate_of": "22359930",
     "excluded_by": null,
-    "mrt_station": null,
-    "mrt_distance": null
+    "mrt_station": "府中",
+    "mrt_distance": 511
   },
   {
     "house_id": "22535715",
