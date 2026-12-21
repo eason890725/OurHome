@@ -86,6 +86,14 @@ playwright install chromium
 
 排除關鍵字由 `config.py` 從環境變數讀取：`EXTRA_EXCLUDE_KEYWORDS` 追加、`EXCLUDE_KEYWORDS` 完全取代。`apply_exclude_keywords()` 會回溯處理既有資料，關鍵字拿掉時也會自動解除標記。
 
+### 5.8 已下架房源會被清掉（「標記而非刪除」的唯一例外）
+
+`prune_off_market()` 在啟動時與每輪巡邏結束前執行：已下架超過 `PRUNE_OFF_MARKET_DAYS`（7 天）且**沒評分**的直接刪除；有評分的保留，但清空 `details_text`。
+
+原因是備份檔每次同步都整份 PUT 到 GitHub，而 GitHub API 呼叫算 Render 的對外流量（免費方案每月 5 GB）。不清理時資料只增不減：2026-12 累積到 4983 筆、9.8 MB（4498 筆已下架），十二月前 20 天推送上傳 9.7 GB，每個月停機的日子越來越早（9/29 → 10/30 → 11/17 → 12/20）。清理後約 1.8 MB。
+
+**不要拿掉這個清理，也不要把下架房源的 `details_text` 留著。** 7 天寬限期是讓誤判下架、又重新出現在搜尋結果的物件被改回在架，而不是被當成新物件再通知一次。
+
 ### 6. 通知的費用欄位由呼叫端負責填
 
 `notifier.send_house_card()` 只做排版，它讀 `house["cost_info"]`，不會自己算。**兩條巡邏路徑都必須在發送前先跑 `parse_rental_costs()`**：`run_crawler_standalone.py`（雲端 24H 實際路徑）與 `main.py`（本地路徑）。漏掉的話卡片費用欄位會顯示「未估算」。

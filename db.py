@@ -8,7 +8,7 @@ import logging
 import base64
 import requests
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 from typing import Optional, Dict, List, Tuple, Any
 
@@ -277,6 +277,7 @@ class HousingDB:
         # 實際發生過：服務每 2.5 分鐘重啟，去重標記全部歸零、儀表板又出現大量重複。
         try:
             from config import EXCLUDE_KEYWORDS as _EXCLUDE
+            self.prune_off_market()
             self.compact_oversized_details()
             self.apply_exclude_keywords(_EXCLUDE)
             self.dedupe_existing()
@@ -714,6 +715,36 @@ class HousingDB:
             logger.info(f"🚫 關鍵字過濾更新：新排除 {marked} 筆、解除 {unmarked} 筆")
         return marked, unmarked
 
+    # 已下架超過這麼多天、又沒評分的房源會從資料庫刪掉。
+    PRUNE_OFF_MARKET_DAYS = 7
+
+    def prune_off_market(self) -> int:
+        """刪掉「已下架超過 N 天、而且沒評分」的房源，回傳刪除筆數。
+
+        「標記而非刪除」讓資料只增不減：2026-12 累積到 4983 筆、9.8MB，其中 4498 筆
+        已下架，儀表板只顯示 154 筆。每次同步都把整份檔案 PUT 到 GitHub（一天約 45 次），
+        Render 免費方案 5GB 的對外流量在 12/10 就用完，服務被停到月底。
+
+        有評分的一律保留——那是使用者的紀錄，爬不回來。下架後等 N 天才刪，
+        讓誤判下架、又重新出現在搜尋結果的物件先被改回在架，而不是被當成新物件再通知一次。
+        """
+        cutoff = (datetime.now() - timedelta(days=self.PRUNE_OFF_MARKET_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
+        with self._get_connection() as conn:
+            n = conn.execute(
+                "DELETE FROM houses WHERE status = 'off_market' "
+                "AND (user_rating IS NULL OR user_rating IN ('', 'none')) "
+                "AND COALESCE(updated_at, '') < ?", (cutoff,)
+            ).rowcount
+            # 留下來的（有評分的）只需要標題、價格、評分；內頁文字佔備份檔約 37%，清掉。
+            # 代價是這些卡片在「已下架」分頁裡不再顯示費用估算。
+            conn.execute(
+                "UPDATE houses SET details_text = '' WHERE status = 'off_market' "
+                "AND details_text != '' AND COALESCE(updated_at, '') < ?", (cutoff,)
+            )
+        if n:
+            logger.info(f"🧹 清掉 {n} 筆已下架超過 {self.PRUNE_OFF_MARKET_DAYS} 天且沒評分的房源")
+        return n
+
     def dedupe_existing(self) -> int:
         """回頭掃描既有資料，把重複刊登標記到主物件上，回傳新標記的筆數。
 
@@ -927,6 +958,7 @@ class HousingDB:
         # 回頭處理既有資料：演算法調整前就已入庫的重複刊登，
         # 不會因為「只在新物件時檢查」而永遠留在列表上。
         try:
+            self.prune_off_market()
             self.dedupe_existing()
         except Exception as e:
             logger.error(f"既有資料去重失敗（不影響巡邏）: {e}")
