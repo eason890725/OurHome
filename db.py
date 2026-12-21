@@ -23,6 +23,9 @@ _LAST_PUSHED_HASH = ""
 # 上一次回推失敗、還有內容沒送上去。為 True 時不可套用「與硬碟相同就跳過」的閘門，
 # 因為本地檔案在推送前就已寫入，硬碟內容看起來會跟即將要推的一樣。
 _PUSH_PENDING = False
+# 最近一次成功推送 GitHub 的時間記在這個檔案的 mtime。
+# 巡邏每輪都是新的子程序，模組變數活不過一輪，所以要落地成檔案。
+LAST_PUSH_MARKER = ".last_github_push"
 
 def canonical_hash(houses: List[Dict[str, Any]]) -> str:
     """內容雜湊，對排序與格式免疫。
@@ -284,13 +287,15 @@ class HousingDB:
         except Exception as e:
             logger.error(f"啟動時重建去重／排除標記失敗（不影響服務）: {e}")
 
-    def sync_backup_json(self, force_push: bool = False):
+    def sync_backup_json(self, force_push: bool = False, min_interval: int = 0):
         """僅在 DB 內容實質變更 (Hash 改變) 時，才寫入硬碟並呼叫 GitHub API。
 
         兩道資料安全防線：
         1. 未成功讀到雲端 Master 前禁止回推（先嘗試補讀一次，補讀成功才放行）。
         2. `_LAST_PUSHED_HASH` 只在「確定推送成功」後才更新，
            否則推送失敗會被永久記成已推送，直到 DB 內容再次變動才重試。
+
+        `min_interval`（秒）：距離上次成功推送不到這麼久就先不推，留到之後的同步。
         """
         global _LAST_PUSHED_HASH, _PUSH_PENDING
         # last_checked_at 每輪都會變動，但它是運作狀態而非資料。
@@ -326,6 +331,17 @@ class HousingDB:
                 _LAST_PUSHED_HASH = current_hash
                 return
 
+            # 閘門三：限制推送頻率。每次推送都是整份檔案，GitHub API 呼叫又算 Render 的
+            # 對外流量（免費方案每月 5GB），巡邏每 10 分鐘推一次會把額度燒光。
+            # 必須在寫入本地檔「之前」返回：本地檔一旦更新，閘門二會誤以為已經推過，
+            # 這批變更就永遠不會被推上去。沒寫入的話，下次同步跟硬碟比對仍不同，自然會補推。
+            if min_interval and not force_push:
+                try:
+                    if time.time() - os.path.getmtime(LAST_PUSH_MARKER) < min_interval:
+                        return
+                except OSError:
+                    pass  # 還沒推過（或容器剛重啟）就直接推
+
             # 暫存檔名帶上 PID：Web 程序與爬蟲子程序可能同時寫入，
             # 共用檔名會讓其中一個 os.replace 找不到檔案而拋錯。
             tmp_file = f"rentals_backup.json.{os.getpid()}.tmp"
@@ -344,6 +360,7 @@ class HousingDB:
             if self._push_to_github_api(token, json_bytes):
                 _LAST_PUSHED_HASH = current_hash
                 _PUSH_PENDING = False
+                open(LAST_PUSH_MARKER, "w").close()
             else:
                 _PUSH_PENDING = True
                 logger.warning("⚠️ 本次 GitHub 回推未成功，保留舊 hash，下次同步會自動重試。")
@@ -927,6 +944,9 @@ class HousingDB:
                         conn.commit()
                     return {"action": "IGNORE"}
 
+    # 巡邏結束時推送 GitHub 的最短間隔（秒）。
+    PATROL_PUSH_INTERVAL = 3600
+
     def process_houses_batch(self, houses_list: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
         results = {
             "new_houses": [],
@@ -963,7 +983,8 @@ class HousingDB:
         except Exception as e:
             logger.error(f"既有資料去重失敗（不影響巡邏）: {e}")
 
-        self.sync_backup_json()
+        # 巡邏的變更最多每小時推一次；使用者評分走別的路徑，仍然立刻推。
+        self.sync_backup_json(min_interval=self.PATROL_PUSH_INTERVAL)
         self.checkpoint_wal()
         return results
 

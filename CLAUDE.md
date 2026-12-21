@@ -41,6 +41,7 @@ playwright install chromium
 - 兩道資料安全防線，改 `db.py` 時不要拆掉：
   1. `restore_from_backup_json()` 只有在讀到「可解析且非空」的主檔時才把 `self._master_loaded` 設為 True；`sync_backup_json()` 在它是 False 時會拒絕回推（先自動補讀一次，補不到就整個放棄）。這擋的是「Render 重新部署 → 抓不到備份 → DB 空的 → 把沒有評分的資料推上去覆蓋雲端」。
   2. `_LAST_PUSHED_HASH` **只在 `_push_to_github_api()` 回傳 True（HTTP 200/201）之後才更新**。若在推送前就更新，一次靜默失敗會讓那批資料永遠不再重試。409/422 會重抓 sha 重試一次。
+- **巡邏路徑最多每小時推一次**（`process_houses_batch()` 傳 `min_interval=PATROL_PUSH_INTERVAL`；評分路徑不限，仍立刻推）。上次成功推送的時間記在 `.last_github_push` 的 mtime，因為巡邏每輪都是新的子程序，模組變數活不過一輪。被限流時**必須在寫入本地 `rentals_backup.json` 之前返回**，否則閘門二會把它誤判成已推過，這批變更就再也推不上去。代價：容器在限流期間重啟，期間抓到的新物件會從 GitHub 還原不回來，下一輪會被當成新物件再通知一次。
 - 寫回走 `PUT /repos/eason890725/OurHome/contents/rentals_backup.json`，需要環境變數 `GITHUB_TOKEN`；沒 token 就只寫本地檔。GitHub repo 名稱寫死在 `db.py` 頂端的 `GITHUB_REPO`。
 - `process_houses_batch()` 結尾會呼叫 `checkpoint_wal()` 做 `PRAGMA wal_checkpoint(TRUNCATE)`。WAL 模式不會自動縮小 `-wal` 檔（只重複使用高水位空間），沒有這步 `rentals.db-wal` 會長期停在數 MB。有其他連線佔用時它會安靜跳過，不影響巡邏。
 

@@ -30,3 +30,6 @@ cookies.json
 .env
 .env.*
 !.env.example
+
+# 最近一次推送 GitHub 的時間標記（db.py）
+.last_github_push
